@@ -1,117 +1,159 @@
-# PostgreSQL provisioning for production
+# Production deployment: Vercel, Render, and Neon
 
-The production Spring Boot service uses schema `portal`. Flask is optional for
-the first public release; if deployed separately, it uses schema `flask_app`.
-Create the `portal` schema as a database owner before starting Spring Boot.
-Neither application role needs permission to create schemas or databases.
+The Spring Boot production profile uses Neon PostgreSQL in schema `portal`.
+Local development remains on the existing file-based H2 configuration.
+Flask is optional and is not part of the Vercel frontend deployment.
 
-## Provision roles and schemas
+## Backend provider comparison
 
-Run the following as the Neon database owner after replacing
-`YOUR_NEON_DATABASE` with the database name shown by Neon. Set each role's
-password with the interactive `\password` command; do not put passwords in SQL
-files, shell history, or this repository.
+Provider details below were checked against their published pricing and free
+tier documentation on 2026-11-01.
+
+| Provider | Free Docker/runtime offer | Important limitations |
+|---|---|---|
+| Render | Free Docker web services; the existing `render.yaml` already describes this service. | Spins down after 15 minutes without traffic, takes about a minute to wake, has an ephemeral filesystem, and gets 750 free instance hours per workspace per month. Render says free instances are for testing and hobby projects, not production applications. |
+| Northflank | Up to $20/month of included cloud resources and always-on services. | Usage is metered; usage beyond the included allowance can cost money. Do not proceed if signup or deployment requires billing or a payment method. |
+| Railway | Free plan includes $1/month of resource usage, with a 0.5 GB RAM per-service limit. | Usage beyond the small allowance is billable; a continuously running Java service may exceed it. |
+| Koyeb | Published pricing is usage-based; it does not list a perpetual free compute plan. | Not a no-cost option for a continuously hosted service. |
+| Google Cloud Run | Has a recurring usage-based free allowance. | Deployment requires billing to be enabled, so it does not meet the no-billing requirement. |
+
+Render is selected for this no-cost setup because this repository already has a
+Docker-based Render Blueprint, and its free service can use Neon for persistent
+data without attaching a paid disk or database. This is suitable for a hobby or
+evaluation deployment, not an always-on production SLA: expect cold starts and
+possible free-tier suspension. Never upgrade or add payment details to avoid
+those limitations without explicit approval.
+
+## Verify Neon before deployment or migration
+
+Use the Neon Console for project `smart-citizen-db`, branch `production`, and
+the database selected for the application (expected to be `neondb`). Open the
+branch's SQL Editor and run these read-only checks before enabling a deployment
+that runs Flyway:
 
 ```sql
-CREATE ROLE portal_migrator LOGIN;
-CREATE ROLE portal_runtime LOGIN;
+SELECT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_namespace
+    WHERE nspname = 'portal'
+) AS portal_schema_exists;
 
-GRANT CONNECT ON DATABASE YOUR_NEON_DATABASE
-    TO portal_migrator, portal_runtime;
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'portal'
+ORDER BY table_name;
 
-CREATE SCHEMA portal;
-
-GRANT USAGE, CREATE ON SCHEMA portal TO portal_migrator;
-GRANT USAGE ON SCHEMA portal TO portal_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE portal_migrator IN SCHEMA portal
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO portal_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE portal_migrator IN SCHEMA portal
-    GRANT USAGE, SELECT ON SEQUENCES TO portal_runtime;
+SELECT to_regclass('portal.flyway_schema_history') IS NOT NULL
+    AS flyway_history_exists;
 ```
 
-Only if Flask is intentionally deployed later, provision its separate roles
-and schema as the database owner:
+The application tables defined by
+`springboot-app/src/main/resources/db/migration/V1__create_portal_schema.sql`
+are `users`, `complaints`, `complaint_audit_logs`, and
+`officer_notifications`. The migration creates those tables, not the schema.
+Production configuration keeps `spring.flyway.create-schemas=false`; it will
+not create or drop schemas.
 
-```sql
-CREATE ROLE flask_migrator LOGIN;
-CREATE ROLE flask_runtime LOGIN;
-GRANT CONNECT ON DATABASE YOUR_NEON_DATABASE TO flask_migrator, flask_runtime;
-CREATE SCHEMA flask_app;
-GRANT USAGE, CREATE ON SCHEMA flask_app TO flask_migrator;
-GRANT USAGE ON SCHEMA flask_app TO flask_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE flask_migrator IN SCHEMA flask_app
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO flask_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE flask_migrator IN SCHEMA flask_app
-    GRANT USAGE, SELECT ON SEQUENCES TO flask_runtime;
-```
+Do not deploy with Flyway enabled until you have checked the results:
 
-In `psql`, set the Spring role passwords interactively:
+- If `portal` does not exist, stop. Have the database owner review and create
+  the schema before deployment; do not make the application create it.
+- If any application tables or Flyway history already exist, reconcile them
+  with the migration state before running Flyway. Do not baseline, repair, or
+  migrate an existing schema based only on the table names.
+- If `portal` exists and has no application tables or Flyway history, the V1
+  migration can create the tables after you approve deployment.
 
-```text
-\password portal_migrator
-\password portal_runtime
-```
+The checks reveal schema and table names only; do not paste connection strings,
+passwords, query results containing complaint/user records, or secrets into
+chat. The V1 migration is additive, but its first run still changes the
+database, so get approval before that deployment.
 
-If Flask is enabled later, set its role passwords interactively as well:
+The single database account configured for Spring is also used by Flyway. It
+must be able to connect to the selected database and create/use tables in
+`portal`; set its password only in the hosting provider's secret environment
+variable UI. If the schema already exists, confirm the account has the needed
+permissions as its owner. No database password belongs in a JDBC URL, source
+file, command history, or Vercel variable.
 
-```text
-\password flask_migrator
-\password flask_runtime
-```
-
-The migration roles can create objects only inside their assigned schemas.
-Runtime roles can use those schemas and read/write tables created there, but
-cannot create schemas or databases. The Flask schema and grants are only needed
-if the optional Flask service is deployed.
+The previous deployment notes flag a Neon password as exposed. Confirm that
+credential has been rotated in Neon before configuring the service; never
+reuse it or share the replacement outside the provider's secret settings.
 
 ## Render environment
 
-Configure these on the Spring Boot web service. Use the same Neon database name
-and host for the JDBC URL, and enable TLS with `sslmode=require`.
+`render.yaml` builds `springboot-app/Dockerfile`, selects the `production`
+profile, binds to Render's assigned `PORT`, checks `/actuator/health`, and
+allows the deployed Vercel origin. Configure the following values in the
+Render service's environment settings:
 
 | Variable | Value or purpose |
 |---|---|
 | `SPRING_PROFILES_ACTIVE` | `production` |
-| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://<Neon-host>/<database>?sslmode=require` |
-| `SPRING_DATASOURCE_USERNAME` | `portal_runtime` |
-| `SPRING_DATASOURCE_PASSWORD` | Password for `portal_runtime` |
-| `SPRING_FLYWAY_USER` | `portal_migrator` |
-| `SPRING_FLYWAY_PASSWORD` | Password for `portal_migrator` |
-| `SPRING_FLYWAY_ENABLED` | `true` |
-| `APP_CORS_ALLOWED_ORIGINS` | Exact public Render static-site origin, e.g. `https://<site>.onrender.com` |
-| `JWT_SECRET` | Render-generated secret; keep stable and share only with Flask if it is separately enabled |
-| `ADMIN_PROVISION_KEY` | Render-generated secret for initial administrator provisioning |
+| `DB_URL` | `jdbc:postgresql://<Neon-host>:5432/neondb?sslmode=require`; use the Neon **Connect** dialog and never include a password |
+| `DB_USERNAME` | The single Neon account used by both Spring and Flyway |
+| `DB_PASSWORD` | That account's password; enter only in Render's secret environment-variable UI |
+| `SPRING_FLYWAY_URL` | Optional direct (non-pooled) Neon JDBC URL for migrations. If omitted, `DB_URL` is used. It must connect to the same database/branch. |
+| `SPRING_FLYWAY_ENABLED` | `true` only after the Neon preflight above and approval to run V1 |
+| `APP_CORS_ALLOWED_ORIGINS` | `https://citizen-complaint-portal-kfnfo1092-bhuvaneswariandra.vercel.app` |
+| `JWT_SECRET` | Use a randomly generated secret of at least 32 bytes; keep it stable across redeployments |
+| `ADMIN_PROVISION_KEY` | Use a separate randomly generated secret for initial administrator/officer provisioning |
 | `DEMO_ACCOUNTS_ENABLED` | `false` |
-| `JAVA_OPTS` | Render Blueprint sets JVM memory options |
+| `JAVA_OPTS` | Blueprint default: `-XX:MaxRAMPercentage=65 -XX:+UseSerialGC` |
 
-Spring's schema is deliberately fixed as `portal` in
-`application-production.properties`; it does not read a `DATABASE_SCHEMA`
-variable. Flyway also targets `portal` and has schema creation disabled, so the
-owner must provision the schema first.
+`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
+`SPRING_DATASOURCE_PASSWORD` are accepted as datasource aliases when using
+another host. Flyway derives its username and password directly from the
+resolved Spring datasource values, so the two components cannot be configured
+with separate credentials. `SPRING_FLYWAY_URL` only permits a different
+connection endpoint; it does not select different credentials.
 
-The static frontend uses `VITE_API_URL` as a public API host only. It must never
-contain a database URL, password, JWT, or provisioning secret. Render resolves
-the API host from the Spring service in `render.yaml`.
+Neon's **Connect** dialog provides both pooled and direct endpoints. A pooled
+endpoint is suitable for the application runtime. Use the direct endpoint for
+Flyway if migrations encounter pooler/session-state errors. The URL must use
+TLS (`sslmode=require`); the production profile also requires TLS for Flyway.
+See [Neon's connection pooling documentation](https://neon.com/docs/connect/connection-pooling).
 
-## Optional Flask service environment
+Render provides an ephemeral filesystem, so application state must stay in
+Neon. Its free service may sleep and restart; do not store uploaded files or
+database state on the container filesystem. The `PORT` environment variable
+overrides the local default, and the production profile binds to `0.0.0.0`.
 
-Flask remains in local Compose for demonstrations but is not included in the
-first-release Render Blueprint. If it is intentionally deployed later, use:
+## Vercel frontend
+
+In the Vercel project, use `frontend/` as the project root, the Vite framework
+preset, and `dist` as the build output directory. Set `VITE_API_BASE_URL` for
+the Production environment to the actual HTTPS origin assigned to the Render
+service (for example, `https://<service-name>.onrender.com`) and redeploy the
+frontend. Do not include `/api` or a trailing slash.
+
+`VITE_API_BASE_URL` is public browser configuration. Never put a database
+connection string, database password, JWT secret, or provisioning key in any
+`VITE_*` variable. The backend CORS origin must exactly match the Vercel
+frontend origin, without a trailing slash. Add other approved frontend origins
+as a comma-separated list in `APP_CORS_ALLOWED_ORIGINS`.
+
+`frontend/vercel.json` rewrites client-side routes to `index.html`; no API
+rewrite is configured because browser requests go directly to the Spring API.
+
+## Optional Flask service
+
+Flask remains in local Compose and is not included in the first-release Render
+Blueprint. If it is deployed separately later, it uses its own `flask_app`
+schema and the following environment variables:
 
 | Variable | Value or purpose |
 |---|---|
 | `APP_ENV` | `production` |
-| `DATABASE_URL` | PostgreSQL DSN for `flask_runtime` |
-| `DATABASE_MIGRATION_URL` | PostgreSQL DSN for `flask_migrator` |
+| `DATABASE_URL` | PostgreSQL DSN for Flask |
+| `DATABASE_MIGRATION_URL` | Optional migration DSN |
 | `DATABASE_SCHEMA` | `flask_app` |
-| `JWT_SECRET` | The same stable value configured on Spring |
-| `FRONTEND_ORIGIN` | Exact public static-site origin |
-| `PORT` | Supplied by Render |
+| `JWT_SECRET` | The same stable value configured on Spring, only if shared JWT validation is required |
+| `FRONTEND_ORIGIN` | Exact public frontend origin |
+| `PORT` | Supplied by the host |
 
-Flask applies migrations using `DATABASE_MIGRATION_URL` and handles requests
-using `DATABASE_URL`. Both roles are restricted to `flask_app`; the application
-does not create that schema. Flask is not used by the React frontend in the
-initial deployment.
+Flask is not called by the current React frontend, so no Flask URL is needed
+in Vercel.
 
 ## Local Compose
 
