@@ -58,6 +58,8 @@ export const OfficerLoginPage = () => {
       if (err.response) {
         if (err.response.status === 401) {
           msg = 'Sign-in failed. Check your official email and password.';
+        } else if (err.response.status === 403) {
+          msg = 'Access forbidden (403). Please verify CORS settings or server permissions.';
         } else if (err.response.status === 404) {
           msg = 'Officer authentication endpoint not found (404). Please ensure the backend server is running and accessible.';
         } else if (err.response.data?.message) {
