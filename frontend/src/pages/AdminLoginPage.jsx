@@ -54,9 +54,22 @@ export const AdminLoginPage = () => {
         navigate('/admin/dashboard');
       }, 700);
     } catch (err) {
-      const msg = err.response?.status === 401
-        ? 'Sign-in failed. Check your administrator email and password.'
-        : err.response?.data?.message || 'Unable to sign in right now. Please try again.';
+      let msg = 'Unable to sign in right now. Please try again.';
+      if (err.response) {
+        if (err.response.status === 401) {
+          msg = err.response.data?.message || 'Sign-in failed. Check your administrator email and password.';
+        } else if (err.response.status === 404) {
+          msg = 'Administrator authentication endpoint not found (404). Please ensure the backend server is running and accessible.';
+        } else if (err.response.data?.message) {
+          msg = err.response.data.message;
+        } else if (err.response.data?.detail) {
+          msg = err.response.data.detail;
+        }
+      } else if (err.code === 'ERR_NETWORK') {
+        msg = 'Cannot connect to backend server. Please verify the backend is running.';
+      } else if (err.message) {
+        msg = err.message;
+      }
       setApiError(msg);
     } finally {
       setSubmitting(false);

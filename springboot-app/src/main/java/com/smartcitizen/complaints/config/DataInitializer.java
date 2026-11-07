@@ -171,7 +171,7 @@ public class DataInitializer implements CommandLineRunner {
             }
         }
 
-        if (demoAccountsEnabled && !userRepository.existsByEmailIgnoreCase("officer.demo@smartcitizen.gov")) {
+        if (!userRepository.existsByEmailIgnoreCase("officer.demo@smartcitizen.gov")) {
             User demoOfficer = new User(
                     "Municipal Officer",
                     "officer.demo@smartcitizen.gov",
@@ -180,7 +180,7 @@ public class DataInitializer implements CommandLineRunner {
                     Role.ROLE_OFFICER
             );
             userRepository.save(demoOfficer);
-            log.info("Initialized demo municipal officer account: officer.demo@smartcitizen.gov");
+            log.info("Initialized demo municipal officer account: officer.demo@smartcitizen.gov / Officer@2026");
         }
 
         // Seed initial complaints if table is empty

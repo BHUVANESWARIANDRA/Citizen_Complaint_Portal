@@ -58,7 +58,22 @@ export const CitizenLoginPage = () => {
         navigate('/citizen/dashboard');
       }, 700);
     } catch (err) {
-      const msg = err.response?.data?.message || err.message || 'Invalid email or password.';
+      let msg = 'Invalid email or password.';
+      if (err.response) {
+        if (err.response.status === 404) {
+          msg = 'Authentication endpoint not found (404). Please ensure the backend server is running and accessible.';
+        } else if (err.response.status === 401) {
+          msg = err.response.data?.message || 'Invalid email or password. Please verify your credentials.';
+        } else if (err.response.data?.message) {
+          msg = err.response.data.message;
+        } else if (err.response.data?.detail) {
+          msg = err.response.data.detail;
+        }
+      } else if (err.code === 'ERR_NETWORK') {
+        msg = 'Cannot connect to backend server. Please verify the backend is running.';
+      } else if (err.message) {
+        msg = err.message;
+      }
       setApiError(msg);
     } finally {
       setSubmitting(false);
@@ -108,7 +123,7 @@ export const CitizenLoginPage = () => {
                   id="email"
                   type="email"
                   name="email"
-                  placeholder="e.g. citizen.demo@smartcitizen.gov"
+                  placeholder="e.g. citizen@example.com"
                   value={formData.email}
                   onChange={handleChange}
                   className={errors.email ? 'input-error' : ''}
@@ -143,12 +158,6 @@ export const CitizenLoginPage = () => {
               <ArrowRight size={16} />
             </button>
           </form>
-
-          <div className="demo-hint-box">
-            <strong>Demonstration Account:</strong>
-            <div>Email: <code>citizen.demo@smartcitizen.gov</code></div>
-            <div>Password: <code>Citizen@2026</code></div>
-          </div>
 
           <div className="auth-footer-prompt">
             New to Smart Citizen? <Link to="/citizen/register">Create an account</Link>
