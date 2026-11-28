@@ -1,3 +1,12 @@
+## 🌐 Live Demo
+
+🚀 **Smart Citizen – Civic Complaint Portal**
+
+Access the deployed application here:
+
+🔗 [Visit Smart Citizen Website](https://citizen-complaint-portal-chi.vercel.app/)
+
+
 # Smart Citizen Complaint Management Portal (DevOps CI/CD)
 
 An enterprise-ready, beginner-friendly, full-stack civic governance portal engineered for the B.Tech CSE lab: **Continuous Integration and Continuous Delivery Using DevOps**.
